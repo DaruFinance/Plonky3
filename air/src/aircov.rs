@@ -66,6 +66,8 @@ mod imp {
         pending_sites: alloc::vec::Vec<usize>,
         /// site (index of the `when(..)` call within one evaluation) -> constraints under it.
         pub sites: BTreeMap<usize, alloc::collections::BTreeSet<usize>>,
+        /// site -> source position of its `when(..)` call.
+        pub locations: BTreeMap<usize, &'static core::panic::Location<'static>>,
     }
 
     std::thread_local! {
@@ -144,6 +146,15 @@ mod imp {
     /// The fault to apply at `site`, if any.
     pub fn fault_at(site: usize) -> Option<GuardFault> {
         FAULT.with(|f| f.get()).and_then(|(s, k)| (s == site).then_some(k))
+    }
+
+    /// Note where the `when(..)` call of `site` is in the source.
+    pub fn note_location(site: usize, caller: &'static core::panic::Location<'static>) {
+        REC.with(|r| {
+            if let Some(rec) = r.borrow_mut().as_mut() {
+                rec.locations.entry(site).or_insert(caller);
+            }
+        });
     }
 
     /// Note that the next asserted constraint sits under `site`.

@@ -326,8 +326,13 @@ where
     /// AIRCov: number the `when(..)` calls of this row and apply an injected
     /// guard fault, if one is set.
     #[cfg(feature = "aircov")]
-    fn aircov_open_guard(&mut self, condition: Self::Expr) -> (Self::Expr, usize) {
+    fn aircov_open_guard(
+        &mut self,
+        condition: Self::Expr,
+        caller: &'static core::panic::Location<'static>,
+    ) -> (Self::Expr, usize) {
         let site = self.aircov_guards.len();
+        crate::aircov::note_location(site, caller);
         self.aircov_guards.push(condition);
         let Some(fault) = crate::aircov::fault_at(site) else {
             return (condition, site);

@@ -72,8 +72,12 @@ impl<AB: AirBuilder> AirBuilder for FilteredAirBuilder<'_, AB> {
         self.inner.aircov_note_guard(&composed);
     }
 
-    fn aircov_open_guard(&mut self, condition: Self::Expr) -> (Self::Expr, usize) {
-        self.inner.aircov_open_guard(condition)
+    fn aircov_open_guard(
+        &mut self,
+        condition: Self::Expr,
+        caller: &'static core::panic::Location<'static>,
+    ) -> (Self::Expr, usize) {
+        self.inner.aircov_open_guard(condition, caller)
     }
 
     fn aircov_note_site(&mut self, site: usize) {

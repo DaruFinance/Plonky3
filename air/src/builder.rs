@@ -91,8 +91,10 @@ pub trait AirBuilder: Sized {
     }
 
     /// Returns a sub-builder whose constraints are enforced only when `condition` is nonzero.
+    #[track_caller]
     fn when<I: Into<Self::Expr>>(&mut self, condition: I) -> FilteredAirBuilder<'_, Self> {
-        let (condition, site) = self.aircov_open_guard(condition.into());
+        let caller = core::panic::Location::caller();
+        let (condition, site) = self.aircov_open_guard(condition.into(), caller);
         FilteredAirBuilder {
             inner: self,
             condition,
@@ -101,6 +103,7 @@ pub trait AirBuilder: Sized {
     }
 
     /// Returns a sub-builder whose constraints are enforced only when `x != y`.
+    #[track_caller]
     fn when_ne<I1: Into<Self::Expr>, I2: Into<Self::Expr>>(
         &mut self,
         x: I1,
@@ -110,21 +113,25 @@ pub trait AirBuilder: Sized {
     }
 
     /// Returns a sub-builder whose constraints are enforced only on the first row.
+    #[track_caller]
     fn when_first_row(&mut self) -> FilteredAirBuilder<'_, Self> {
         self.when(self.is_first_row())
     }
 
     /// Returns a sub-builder whose constraints are enforced only on the last row.
+    #[track_caller]
     fn when_last_row(&mut self) -> FilteredAirBuilder<'_, Self> {
         self.when(self.is_last_row())
     }
 
     /// Returns a sub-builder whose constraints are enforced on all rows except the last.
+    #[track_caller]
     fn when_transition(&mut self) -> FilteredAirBuilder<'_, Self> {
         self.when(self.is_transition())
     }
 
     /// Like [`when_transition`](Self::when_transition), but requires a window of `size` rows.
+    #[track_caller]
     fn when_transition_window(&mut self, size: usize) -> FilteredAirBuilder<'_, Self> {
         self.when(self.is_transition_window(size))
     }
@@ -144,7 +151,11 @@ pub trait AirBuilder: Sized {
 
     /// AIRCov hook: called once per `when(..)`. Returns the condition to use and
     /// the site id of this call. The default leaves the condition unchanged.
-    fn aircov_open_guard(&mut self, condition: Self::Expr) -> (Self::Expr, usize) {
+    fn aircov_open_guard(
+        &mut self,
+        condition: Self::Expr,
+        _caller: &'static core::panic::Location<'static>,
+    ) -> (Self::Expr, usize) {
         (condition, 0)
     }
 
