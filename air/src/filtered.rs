@@ -16,6 +16,9 @@ pub struct FilteredAirBuilder<'a, AB: AirBuilder> {
     ///
     /// If `condition` evaluates to zero, constraints asserted through this builder have no effect.
     pub(crate) condition: AB::Expr,
+
+    /// AIRCov: site id of the `when(..)` call that built this wrapper.
+    pub(crate) site: usize,
 }
 
 impl<AB: AirBuilder> FilteredAirBuilder<'_, AB> {
@@ -57,8 +60,24 @@ impl<AB: AirBuilder> AirBuilder for FilteredAirBuilder<'_, AB> {
         // AIRCov: report the guard applying to this constraint to the inner
         // builder *before* it is folded into the term (after multiplication the
         // guard and the constrained expression are indistinguishable).
+        self.inner.aircov_note_site(self.site);
         self.inner.aircov_note_guard(&self.condition);
         self.inner.assert_zero(self.condition() * x.into());
+    }
+
+    /// AIRCov: a nested guard is active only where every enclosing guard is, so
+    /// forward the product.
+    fn aircov_note_guard(&mut self, guard: &Self::Expr) {
+        let composed = self.condition() * guard.dup();
+        self.inner.aircov_note_guard(&composed);
+    }
+
+    fn aircov_open_guard(&mut self, condition: Self::Expr) -> (Self::Expr, usize) {
+        self.inner.aircov_open_guard(condition)
+    }
+
+    fn aircov_note_site(&mut self, site: usize) {
+        self.inner.aircov_note_site(site);
     }
 
     fn public_values(&self) -> &[Self::PublicVar] {

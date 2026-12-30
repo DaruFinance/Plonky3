@@ -92,9 +92,11 @@ pub trait AirBuilder: Sized {
 
     /// Returns a sub-builder whose constraints are enforced only when `condition` is nonzero.
     fn when<I: Into<Self::Expr>>(&mut self, condition: I) -> FilteredAirBuilder<'_, Self> {
+        let (condition, site) = self.aircov_open_guard(condition.into());
         FilteredAirBuilder {
             inner: self,
-            condition: condition.into(),
+            condition,
+            site,
         }
     }
 
@@ -139,6 +141,16 @@ pub trait AirBuilder: Sized {
     /// coverage-collecting debug builder overrides it to record whether the
     /// guard was active on the current row.
     fn aircov_note_guard(&mut self, _guard: &Self::Expr) {}
+
+    /// AIRCov hook: called once per `when(..)`. Returns the condition to use and
+    /// the site id of this call. The default leaves the condition unchanged.
+    fn aircov_open_guard(&mut self, condition: Self::Expr) -> (Self::Expr, usize) {
+        (condition, 0)
+    }
+
+    /// AIRCov hook: note that the next asserted constraint sits under `site`.
+    /// Called once per enclosing `when(..)`.
+    fn aircov_note_site(&mut self, _site: usize) {}
 
     /// Assert that every element of a given array is 0.
     ///

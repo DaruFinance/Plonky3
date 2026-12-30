@@ -161,6 +161,10 @@ pub struct DebugConstraintBuilder<'a, F: Field, EF: ExtensionField<F> = F> {
     ///
     /// Empty when the AIR has no periodic columns.
     periodic_row: &'a [F],
+
+    /// AIRCov: original conditions of the `when(..)` calls seen on this row.
+    #[cfg(feature = "aircov")]
+    aircov_guards: Vec<F>,
 }
 
 impl<'a, F: Field> DebugConstraintBuilder<'a, F> {
@@ -200,6 +204,8 @@ impl<'a, F: Field> DebugConstraintBuilder<'a, F> {
             permutation_challenges: &[],
             permutation_values: &[],
             periodic_row,
+            #[cfg(feature = "aircov")]
+            aircov_guards: Vec::new(),
         }
     }
 }
@@ -243,6 +249,8 @@ impl<'a, F: Field, EF: ExtensionField<F>> DebugConstraintBuilder<'a, F, EF> {
             permutation_challenges,
             permutation_values,
             periodic_row,
+            #[cfg(feature = "aircov")]
+            aircov_guards: Vec::new(),
         }
     }
 
@@ -313,6 +321,36 @@ where
     /// (nonzero) on the current concrete row.
     fn aircov_note_guard(&mut self, guard: &Self::Expr) {
         crate::aircov::note_guard(*guard != F::ZERO);
+    }
+
+    /// AIRCov: number the `when(..)` calls of this row and apply an injected
+    /// guard fault, if one is set.
+    #[cfg(feature = "aircov")]
+    fn aircov_open_guard(&mut self, condition: Self::Expr) -> (Self::Expr, usize) {
+        let site = self.aircov_guards.len();
+        self.aircov_guards.push(condition);
+        let Some(fault) = crate::aircov::fault_at(site) else {
+            return (condition, site);
+        };
+        let keep = |on: bool| if on { condition } else { F::ZERO };
+        let faulty = match fault {
+            // One arm per injected fault.
+            crate::aircov::GuardFault::Zero => F::ZERO,
+            crate::aircov::GuardFault::NotFirst => keep(self.row_index != 0),
+            crate::aircov::GuardFault::NotLast => keep(self.is_last_row == F::ZERO),
+            crate::aircov::GuardFault::Swap => {
+                if site == 0 { condition } else { self.aircov_guards[site - 1] }
+            }
+            crate::aircov::GuardFault::Neg => {
+                if condition == F::ZERO { F::ONE } else { F::ZERO }
+            }
+            crate::aircov::GuardFault::One => F::ONE,
+        };
+        (faulty, site)
+    }
+
+    fn aircov_note_site(&mut self, site: usize) {
+        crate::aircov::note_site(site);
     }
 
     fn public_values(&self) -> &[Self::PublicVar] {
@@ -537,50 +575,68 @@ where
     crate::aircov::begin();
 
     for row_index in 0..height {
-        let row_index_next = (row_index + 1) % height;
-
-        // SAFETY: both indices are strictly less than `height`.
-        let local = unsafe { main.row_slice_unchecked(row_index) };
-        let next = unsafe { main.row_slice_unchecked(row_index_next) };
-
-        let main_pair = ViewPair::new(
-            RowMajorMatrixView::new_row(&*local),
-            RowMajorMatrixView::new_row(&*next),
-        );
-
-        let (prep_local, prep_next) = preprocessed.as_ref().map_or((None, None), |prep| unsafe {
-            (
-                Some(prep.row_slice_unchecked(row_index)),
-                Some(prep.row_slice_unchecked(row_index_next)),
-            )
-        });
-        let preprocessed_pair = match (prep_local.as_ref(), prep_next.as_ref()) {
-            (Some(l), Some(n)) => ViewPair::new(
-                RowMajorMatrixView::new_row(&**l),
-                RowMajorMatrixView::new_row(&**n),
-            ),
-            _ => ViewPair::new(
-                RowMajorMatrixView::new(&[], 0),
-                RowMajorMatrixView::new(&[], 0),
-            ),
-        };
-
-        let periodic_row = air.periodic_values(row_index);
-        let mut builder = DebugConstraintBuilder::new(
-            row_index,
-            main_pair,
-            preprocessed_pair,
-            public_values,
-            F::from_bool(row_index == 0),
-            F::from_bool(row_index == height - 1),
-            F::from_bool(row_index != height - 1),
-            &periodic_row,
-        );
-
-        air.eval(&mut builder);
+        eval_row(air, main, preprocessed.as_ref(), public_values, row_index);
     }
 
     crate::aircov::take().unwrap_or_default()
+}
+
+/// AIRCov: evaluate one row and return the number of violated constraints.
+#[cfg(feature = "aircov")]
+pub fn eval_row<F, A>(
+    air: &A,
+    main: &RowMajorMatrix<F>,
+    preprocessed: Option<&RowMajorMatrix<F>>,
+    public_values: &[F],
+    row_index: usize,
+) -> usize
+where
+    F: Field,
+    A: for<'a> Air<DebugConstraintBuilder<'a, F>>,
+{
+    let height = main.height();
+    let row_index_next = (row_index + 1) % height;
+
+    // SAFETY: both indices are strictly less than `height`.
+    let local = unsafe { main.row_slice_unchecked(row_index) };
+    let next = unsafe { main.row_slice_unchecked(row_index_next) };
+
+    let main_pair = ViewPair::new(
+        RowMajorMatrixView::new_row(&*local),
+        RowMajorMatrixView::new_row(&*next),
+    );
+
+    let (prep_local, prep_next) = preprocessed.map_or((None, None), |prep| unsafe {
+        (
+            Some(prep.row_slice_unchecked(row_index)),
+            Some(prep.row_slice_unchecked(row_index_next)),
+        )
+    });
+    let preprocessed_pair = match (prep_local.as_ref(), prep_next.as_ref()) {
+        (Some(l), Some(n)) => ViewPair::new(
+            RowMajorMatrixView::new_row(&**l),
+            RowMajorMatrixView::new_row(&**n),
+        ),
+        _ => ViewPair::new(
+            RowMajorMatrixView::new(&[], 0),
+            RowMajorMatrixView::new(&[], 0),
+        ),
+    };
+
+    let periodic_row = air.periodic_values(row_index);
+    let mut builder = DebugConstraintBuilder::new(
+        row_index,
+        main_pair,
+        preprocessed_pair,
+        public_values,
+        F::from_bool(row_index == 0),
+        F::from_bool(row_index == height - 1),
+        F::from_bool(row_index != height - 1),
+        &periodic_row,
+    );
+
+    air.eval(&mut builder);
+    builder.failures.len()
 }
 
 /// Evaluate every AIR constraint against a concrete trace and collect

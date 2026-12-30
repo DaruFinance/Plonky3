@@ -63,6 +63,9 @@ mod imp {
         pub per: BTreeMap<usize, ConstraintCov>,
         /// Guard-active flag stashed by `note_guard` for the next assertion.
         pending: Option<bool>,
+        pending_sites: alloc::vec::Vec<usize>,
+        /// site (index of the `when(..)` call within one evaluation) -> constraints under it.
+        pub sites: BTreeMap<usize, alloc::collections::BTreeSet<usize>>,
     }
 
     std::thread_local! {
@@ -78,7 +81,9 @@ mod imp {
     pub fn note_guard(active: bool) {
         REC.with(|r| {
             if let Some(rec) = r.borrow_mut().as_mut() {
-                rec.pending = Some(active);
+                // Nested guards: the outermost wrapper reports first and already
+                // carries the product of all conditions. Keep that one.
+                rec.pending.get_or_insert(active);
             }
         });
     }
@@ -90,6 +95,9 @@ mod imp {
         REC.with(|r| {
             if let Some(rec) = r.borrow_mut().as_mut() {
                 let active = rec.pending.take().unwrap_or(true);
+                for site in core::mem::take(&mut rec.pending_sites) {
+                    rec.sites.entry(site).or_default().insert(cid);
+                }
                 let e = rec.per.entry(cid).or_default();
                 if active {
                     e.active_rows += 1;
@@ -107,6 +115,46 @@ mod imp {
         });
     }
 
+    /// Guard fault injected at one site (used only by the evaluation harness).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum GuardFault {
+        /// Never active.
+        Zero,
+        /// Inactive on the first row of the trace.
+        NotFirst,
+        /// Inactive on the last row of the trace.
+        NotLast,
+        /// Uses the condition of the previous site.
+        Swap,
+        /// Active exactly where the original was inactive.
+        Neg,
+        /// Always active.
+        One,
+    }
+
+    std::thread_local! {
+        static FAULT: core::cell::Cell<Option<(usize, GuardFault)>> = const { core::cell::Cell::new(None) };
+    }
+
+    /// Inject `fault` at `site` for all later evaluations on this thread.
+    pub fn set_fault(fault: Option<(usize, GuardFault)>) {
+        FAULT.with(|f| f.set(fault));
+    }
+
+    /// The fault to apply at `site`, if any.
+    pub fn fault_at(site: usize) -> Option<GuardFault> {
+        FAULT.with(|f| f.get()).and_then(|(s, k)| (s == site).then_some(k))
+    }
+
+    /// Note that the next asserted constraint sits under `site`.
+    pub fn note_site(site: usize) {
+        REC.with(|r| {
+            if let Some(rec) = r.borrow_mut().as_mut() {
+                rec.pending_sites.push(site);
+            }
+        });
+    }
+
     /// End the session and return the accumulated coverage.
     pub fn take() -> Option<Recorder> {
         REC.with(|r| r.borrow_mut().take())
@@ -120,6 +168,8 @@ pub use imp::*;
 mod imp {
     #[inline(always)]
     pub fn note_guard(_active: bool) {}
+    #[inline(always)]
+    pub fn note_site(_site: usize) {}
     #[inline(always)]
     pub fn on_assert(_cid: usize, _row: usize, _term_zero: bool) {}
 }
