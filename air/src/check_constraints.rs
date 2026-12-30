@@ -599,6 +599,22 @@ where
     F: Field,
     A: for<'a> Air<DebugConstraintBuilder<'a, F>>,
 {
+    eval_row_failures(air, main, preprocessed, public_values, row_index).len()
+}
+
+/// AIRCov: evaluate one row and return the violated constraints.
+#[cfg(feature = "aircov")]
+pub fn eval_row_failures<F, A>(
+    air: &A,
+    main: &RowMajorMatrix<F>,
+    preprocessed: Option<&RowMajorMatrix<F>>,
+    public_values: &[F],
+    row_index: usize,
+) -> Vec<usize>
+where
+    F: Field,
+    A: for<'a> Air<DebugConstraintBuilder<'a, F>>,
+{
     let height = main.height();
     let row_index_next = (row_index + 1) % height;
 
@@ -641,7 +657,7 @@ where
     );
 
     air.eval(&mut builder);
-    builder.failures.len()
+    builder.failures.iter().map(|f| f.constraint).collect()
 }
 
 /// Evaluate every AIR constraint against a concrete trace and collect
